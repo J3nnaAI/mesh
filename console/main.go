@@ -120,10 +120,12 @@ func main() {
 	})
 	mux.HandleFunc("/crl", func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, auth.CRL()) })
 
-	// Grant renewal — a cryptographically self-authenticating ingress (no operator action). An already-
-	// approved peer POSTs its current grant + a node-key signature; the authority re-issues before expiry
-	// so long-running peers stay in discovery without the console ever being on the hot path. Revocation
-	// dominates: a revoked or expired grant cannot be renewed (RenewGrant enforces). See docs/SECURITY.md.
+	// Grant renewal / last-known-trust re-enrollment — a cryptographically self-authenticating ingress (no
+	// operator action). An already-approved peer POSTs its current grant + a node-key signature; the authority
+	// re-issues so long-running peers stay in discovery (and restarted peers resume) without the console ever
+	// being on the hot path. The grant need NOT be unexpired: a peer down past the short TTL re-establishes
+	// from its lapsed grant (same id), gated by PoP (VerifyRenewal) + the durable CRL. Revocation dominates —
+	// a revoked id can never be re-issued, even after natural expiry. See docs/SECURITY.md + ADR §G2.
 	mux.HandleFunc("/renew", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "POST only", http.StatusMethodNotAllowed)
@@ -139,7 +141,7 @@ func main() {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		g, err := auth.RenewGrant(req.Grant) // re-checks our signature + expiry + CRL
+		g, err := auth.RenewGrant(req.Grant) // re-checks our authority signature + CRL (expiry not required)
 		if err != nil {
 			log.Printf("AUDIT renew: declined grant %s for %s: %s", maskToken(req.Grant.ID), maskToken(req.Grant.Subject), safeErr(err))
 			http.Error(w, err.Error(), http.StatusForbidden)

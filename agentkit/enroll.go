@@ -166,22 +166,48 @@ func doJSON(ctx context.Context, hc *http.Client, method, url string, body []byt
 // PRIVATE key never leaves the agent (only the pubkey is sent). Returns (grant, root-pubkey-for-grants,
 // secureOptions, err).
 func EnrollSecure(ctx context.Context, consoleURL, clientName, identityFile string, tier int, onOOB func(string)) (*jip.Grant, []byte, *jip.SecureOptions, error) {
+	m, err := enrollSecureRaw(ctx, consoleURL, clientName, identityFile, tier, onOOB)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	secure, err := buildSecureOptions(m.leafPriv, m.leafCertDER, m.interDER, m.rootCertDER)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return m.grant, m.root, secure, nil
+}
+
+// secureMaterials is everything the OOB enrollment yields, in PERSISTABLE form (raw key + DERs, not the
+// parsed *SecureOptions whose CertPool can't be turned back into the root DER). LoadOrReEnrollSecure writes
+// these to a credential bundle so a restart resumes on last-known trust instead of a fresh operator approval.
+type secureMaterials struct {
+	grant       *jip.Grant
+	root        []byte // authority root PUBKEY (for grants)
+	leafPriv    ed25519.PrivateKey
+	leafCertDER []byte
+	interDER    []byte
+	rootCertDER []byte // authority root CERT (TLS trust anchor)
+}
+
+// enrollSecureRaw runs the operator-approved secure enrollment and returns the raw materials. EnrollSecure
+// wraps it into *SecureOptions; the persistence path keeps the raw form so it can be serialized + re-loaded.
+func enrollSecureRaw(ctx context.Context, consoleURL, clientName, identityFile string, tier int, onOOB func(string)) (*secureMaterials, error) {
 	// Load identity ONCE → id, pub, and a matching proof-of-possession. (Loading twice diverges when the
 	// identity file is unreadable/unpersistable, breaking the PoP — see jip.EnrollIdentity.)
 	id, pub, pop, err := jip.EnrollIdentity(identityFile)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("identity: %w", err)
+		return nil, fmt.Errorf("identity: %w", err)
 	}
 	leafPub, leafPriv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
 	base := strings.TrimRight(consoleURL, "/")
 	hc := &http.Client{Timeout: 15 * time.Second, Transport: InsecureLoopbackTransport()}
 
 	root, err := retry(ctx, "fetch authority root", func() ([]byte, error) { return fetchRoot(ctx, hc, base) })
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
 	reqBody, _ := json.Marshal(map[string]any{
 		"kind": "agent", "client_name": clientName, "subject": string(id),
@@ -196,10 +222,10 @@ func EnrollSecure(ctx context.Context, consoleURL, clientName, identityFile stri
 	if _, err := retry(ctx, "submit enrollment", func() ([]byte, error) {
 		return nil, doJSON(ctx, hc, http.MethodPost, base+"/enroll", reqBody, &sub)
 	}); err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
 	if sub.RequestID == "" {
-		return nil, nil, nil, fmt.Errorf("enrollment: no request id returned")
+		return nil, fmt.Errorf("enrollment: no request id returned")
 	}
 	if onOOB != nil {
 		onOOB(sub.Oob)
@@ -219,20 +245,19 @@ func EnrollSecure(ctx context.Context, consoleURL, clientName, identityFile stri
 			switch st.Status {
 			case "approved":
 				if st.Grant == nil {
-					return nil, nil, nil, fmt.Errorf("approved but no grant returned")
+					return nil, fmt.Errorf("approved but no grant returned")
 				}
-				secure, err := buildSecureOptions(leafPriv, st.LeafCertDER, st.IntermediateDER, st.RootCertDER)
-				if err != nil {
-					return nil, nil, nil, err
-				}
-				return st.Grant, root, secure, nil
+				return &secureMaterials{
+					grant: st.Grant, root: root, leafPriv: leafPriv,
+					leafCertDER: st.LeafCertDER, interDER: st.IntermediateDER, rootCertDER: st.RootCertDER,
+				}, nil
 			case "denied":
-				return nil, nil, nil, fmt.Errorf("enrollment denied by operator")
+				return nil, fmt.Errorf("enrollment denied by operator")
 			}
 		}
 		select {
 		case <-ctx.Done():
-			return nil, nil, nil, ctx.Err()
+			return nil, ctx.Err()
 		case <-tick.C:
 		}
 	}

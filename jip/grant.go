@@ -159,6 +159,28 @@ func VerifyGrant(g Grant, root ed25519.PublicKey, now time.Time) error {
 	return nil
 }
 
+// VerifyGrantIssued is VerifyGrant WITHOUT the expiry check — it answers "did this authority ever validly
+// issue this grant?", not "is it still live?". This is the last-known-trust check behind approval-free
+// re-enrollment (the restart counterpart of renewal): an agent that went down past its grant's 5-minute TTL
+// presents the lapsed grant as proof of PRIOR approval. Expiry is intentionally not a barrier here because
+// the two properties that actually bound trust still hold and dominate: the requester must prove possession
+// of the pinned node key (VerifyRenewal) AND the grant id must not be on the CRL — and the CRL is monotonic
+// and durable, so a revoked id can never be re-enrolled. Re-issuance copies the grant verbatim (same id,
+// tier, scopes), so trust can RESUME but never WIDEN. The caller MUST still apply both gates (PoP + CRL);
+// this function alone is not authorization. See ADR §G2 (last-known-trust / fail-closed).
+func VerifyGrantIssued(g Grant, root ed25519.PublicKey) error {
+	if sigAlg(g.Alg) != SigAlgEd25519 {
+		return errors.New("grant: unsupported signature algorithm")
+	}
+	if len(root) != ed25519.PublicKeySize {
+		return errors.New("grant: bad authority root key")
+	}
+	if !ed25519.Verify(root, GrantSigningBytes(g), g.Signature) {
+		return errors.New("grant: bad authority signature")
+	}
+	return nil
+}
+
 // CompatibleMajor reports whether a peer advertising protocol major `peer` may interoperate with this
 // node. Same major only (semver: a major bump is breaking). Zero = unknown/legacy → rejected when
 // authz is enforced.

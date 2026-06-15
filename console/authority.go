@@ -93,17 +93,24 @@ func (a *authority) IssueGrant(subject string, pub []byte, tier int, scopes []st
 	return g, nil
 }
 
-// RenewGrant re-issues a peer's grant before it expires, WITHOUT re-running operator approval. The
-// presented grant is the proof of prior approval: it must be one THIS authority signed, still unexpired,
-// and NOT revoked. The renewed grant keeps the SAME id (the stable revocation handle) with an advanced
-// expiry — so revoking that id permanently kills the renewal chain (revocation dominates renewal). The
-// handler must first verify the requester proved possession of the pinned node key (jip.VerifyRenewal).
+// RenewGrant re-issues a peer's grant WITHOUT re-running operator approval. The presented grant is the
+// proof of prior approval: it must be one THIS authority signed and NOT revoked. The re-issued grant keeps
+// the SAME id (the stable revocation handle) with an advanced expiry — so revoking that id permanently kills
+// the chain (revocation dominates). The handler MUST first verify the requester proved possession of the
+// pinned node key (jip.VerifyRenewal) — that PoP, plus the never-pruned CRL, are what bound trust here.
+//
+// Expiry is intentionally NOT a barrier (we use jip.VerifyGrantIssued, not VerifyGrant): this is the
+// last-known-trust model — the same principle as a running peer riding its grant through a console outage
+// (KeepFresh), extended across a process RESTART and past the short TTL. A peer that went down longer than
+// the 5-minute TTL re-establishes from its lapsed grant instead of being forced back through an operator,
+// while a revoked or key-less caller is still rejected. Trust may RESUME but never WIDEN — the re-issue
+// copies cur verbatim (same tier/scopes). See ADR §G2.
 func (a *authority) RenewGrant(cur jip.Grant) (jip.Grant, error) {
-	if err := jip.VerifyGrant(cur, a.pub, time.Now()); err != nil {
-		return jip.Grant{}, fmt.Errorf("renew: %w", err) // not ours, or already expired → must re-enroll
+	if err := jip.VerifyGrantIssued(cur, a.pub); err != nil {
+		return jip.Grant{}, fmt.Errorf("renew: %w", err) // not signed by this authority → cannot re-issue
 	}
 	if a.IsRevoked(cur.ID) {
-		return jip.Grant{}, fmt.Errorf("renew: grant revoked")
+		return jip.Grant{}, fmt.Errorf("renew: grant revoked") // revocation dominates, even after expiry
 	}
 	now := time.Now()
 	g := cur // same id/subject/pubkey/tier/scopes — only the validity window advances

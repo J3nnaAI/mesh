@@ -376,6 +376,24 @@ func EnrollIdentity(identityFile string) (UUID, ed25519.PublicKey, []byte, error
 	return self.ID, self.Pub, pop, nil
 }
 
+// SignRenewalWithIdentity builds a renewal request for an EXISTING grant, signed with the identity key
+// loaded from identityFile — the standalone counterpart of Node.SignRenewal, for callers that hold a
+// persisted grant but have no live Node yet (a cold-start re-enroll, before Open). It loads the same node
+// key Open would, so the signature proves possession of the key the grant is pinned to. The console verifies
+// it with VerifyRenewal; combined with VerifyGrantIssued + the CRL it gates approval-free re-enrollment.
+func SignRenewalWithIdentity(identityFile string, g Grant, issuedAt int64) (RenewalRequest, error) {
+	self, err := newSelf("", "", identityFile, nil)
+	if err != nil {
+		return RenewalRequest{}, err
+	}
+	if string(self.ID) != g.Subject {
+		return RenewalRequest{}, errors.New("renew: identity does not match the grant subject")
+	}
+	r := RenewalRequest{Grant: g, IssuedAt: issuedAt, Alg: SigAlgEd25519}
+	r.Signature = ed25519.Sign(self.Priv, RenewSigningBytes(r.Alg, g.ID, g.Subject, g.PublicKey, issuedAt))
+	return r, nil
+}
+
 // VerifyEnrollProof checks an enrollment proof-of-possession for (subject, pubkey). The console calls this at
 // the untrusted ingress before binding the key to an identity/cert.
 func VerifyEnrollProof(subject string, pubkey, sig []byte) bool {

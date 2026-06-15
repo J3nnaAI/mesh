@@ -135,13 +135,26 @@ approval**. The mechanism (source: `jip/grant.go`, `console/authority.go RenewGr
   **proves possession of the exact node key the grant is pinned to** (`VerifyRenewal`).
 - `/renew` is **cryptographically self-authenticating**: it requires no operator action
   and no `mayManage`. The presented grant is itself the proof of prior approval. The
-  authority (`RenewGrant`) re-issues only if that grant **verifies against the root,
-  is unexpired, and is not in the CRL**.
-- The renewed grant keeps the **same grant id** — the stable revocation handle — and only
+  authority (`RenewGrant`) re-issues only if that grant **verifies against the root**
+  (`jip.VerifyGrantIssued`) **and is not in the CRL**.
+- The re-issued grant keeps the **same grant id** — the stable revocation handle — and only
   advances the validity window (same subject, pubkey, tier, scopes), re-signed by the
-  root. **Revocation therefore dominates renewal:** revoking that id (§5) permanently
-  kills the whole renewal chain; an expired or revoked grant cannot be renewed and the
-  peer must re-enroll.
+  root. **Revocation therefore dominates:** revoking that id (§5) permanently kills the
+  whole chain. Trust may **resume but never widen** — the re-issue copies the grant
+  verbatim.
+- **Last-known-trust re-enrollment (expiry is not a barrier).** The presented grant need
+  **not be unexpired**. A peer that went down past the short TTL (a restart, or a console
+  outage longer than the grant's life) re-establishes from its **lapsed** grant rather than
+  being forced back through operator approval — the same last-known-trust principle as the
+  monotonic transport latch (§G2), extended across a process restart. This is safe because
+  the two properties that actually bound trust still hold and dominate: the requester must
+  **prove possession of the pinned node key** (`VerifyRenewal`) and the id must **not be on
+  the CRL**, which is **append-only and never pruned by expiry** — so a revoked id can never
+  be re-enrolled, even years later. Expiry was only ever a liveness backstop, never the
+  boundary against the key holder (a running peer already renews indefinitely); revocation
+  is, and remains, the deprovision mechanism. *Leaf bound:* re-enroll refreshes only the
+  grant; the agent reuses its persisted 30-day TLS leaf and falls back to full operator
+  enrollment once that leaf lapses.
 - Renewal rides the **same periodic background tick as the CRL refresh**
   (`agentkit.KeepFresh`): on each tick the peer refreshes the CRL and, once its grant is
   **past half its lifetime (~2.5 min)**, renews it. The console is touched only on this
@@ -154,12 +167,15 @@ approval**. The mechanism (source: `jip/grant.go`, `console/authority.go RenewGr
 > (~2.5 min) of 30-second-tick retry margin before the grant would actually expire, so it
 > absorbs a momentary console blip. But an **unplanned console outage longer than roughly
 > half the TTL near a renewal still eventually partitions** the authorized mesh — the
-> grant expires and the peer falls out of discovery until the console returns and it
-> renews (or re-enrolls). This is the consciously accepted availability tradeoff of the
-> short TTL; it **fails closed** (a peer disappears rather than over-staying its
-> authorization). The design's answer for *planned* downtime — a signed, time-bounded
-> **maintenance-mode auto-extend** — is **designed but not yet implemented** in this
-> release.
+> grant expires and the peer falls out of discovery until the console returns. This is the
+> consciously accepted availability tradeoff of the short TTL; it **fails closed** (a peer
+> disappears rather than over-staying its authorization). **Recovery is now automatic and
+> approval-free:** the moment the console returns, the peer re-establishes from its lapsed
+> grant via last-known-trust re-enrollment (above) — including across a full process
+> restart — with **no operator in the loop**, because revocation (not expiry) is the gate.
+> A signed, time-bounded **maintenance-mode auto-extend** that keeps peers *connected*
+> through *planned* downtime (rather than recovering after) remains **designed but not yet
+> implemented**.
 
 The grant id is the **revocation handle** (§5).
 
