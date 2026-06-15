@@ -50,6 +50,17 @@ fn presence_bytes(i: &serde_json::Value) -> Vec<u8> {
     u32f(&mut b, n(i, "protocol_major") as u32);
     field(&mut b, s(i, "grant_id").as_bytes());
     u64f(&mut b, n(i, "heartbeat_unix"));
+    // Signed transport posture (ADR §G2): secure flag (1 byte) + endpoints (count-prefixed, ORDER PRESERVED).
+    b.push(if i.get("secure").and_then(|v| v.as_bool()).unwrap_or(false) { 1 } else { 0 });
+    let eps: Vec<String> = i
+        .get("endpoints")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().filter_map(|e| e.as_str().map(|s| s.to_string())).collect())
+        .unwrap_or_default();
+    u32f(&mut b, eps.len() as u32);
+    for e in &eps {
+        field(&mut b, e.as_bytes());
+    }
     b
 }
 

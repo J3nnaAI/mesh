@@ -52,7 +52,6 @@ func main() {
 		Caps:          []string{"rooms", "desk"}, // advertises "rooms" so room-view discovers + joins
 		Seeds:         seeds("DESK_SEEDS"),
 		Discover:      env("DESK_DISCOVER", "true") == "true",
-		InsecureTLS:   true,
 		IdentityFile:  idFile,
 		AuthorityRoot: root,
 		Grant:         grant,

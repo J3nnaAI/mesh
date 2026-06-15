@@ -81,7 +81,6 @@ func main() {
 		Caps:          []string{"inventory"},
 		Seeds:         seeds("INV_SEEDS"),
 		Discover:      env("INV_DISCOVER", "true") == "true",
-		InsecureTLS:   true,
 		IdentityFile:  idFile,
 		AuthorityRoot: root,
 		Grant:         grant,

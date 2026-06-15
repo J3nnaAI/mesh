@@ -58,6 +58,12 @@ public class Conformance {
         u32(b, (int) N(i, "protocol_major"));
         field(b, U(S(i, "grant_id")));
         u64(b, N(i, "heartbeat_unix"));
+        // Signed transport posture (ADR §G2): secure flag (1 byte) + endpoints (count-prefixed, ORDER PRESERVED).
+        b.write((i.has("secure") && i.get("secure").getAsBoolean()) ? 1 : 0);
+        var eps = new ArrayList<String>();
+        if (i.has("endpoints")) i.getAsJsonArray("endpoints").forEach(e -> eps.add(e.getAsString()));
+        u32(b, eps.size());
+        for (var e : eps) field(b, U(e));
         return b.toByteArray();
     }
 

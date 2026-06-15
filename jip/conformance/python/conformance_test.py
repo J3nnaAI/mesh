@@ -50,6 +50,13 @@ def presence_signing_bytes(inp: dict) -> bytes:
     b += struct.pack(">I", int(inp["protocol_major"]))
     _field(b, inp["grant_id"].encode())
     _u64(b, int(inp["heartbeat_unix"]))
+    # Signed transport posture (ADR §G2): secure flag (1 byte) + endpoints (count-prefixed, ORDER PRESERVED,
+    # not sorted — the advertise order is part of the signed payload). Absent ⇒ insecure, no endpoints.
+    b += bytes([1 if inp.get("secure", False) else 0])
+    eps = inp.get("endpoints") or []
+    b += struct.pack(">I", len(eps))
+    for e in eps:
+        _field(b, e.encode())
     return bytes(b)
 
 

@@ -22,6 +22,9 @@ package agentkit
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -155,4 +158,107 @@ func doJSON(ctx context.Context, hc *http.Client, method, url string, body []byt
 		return json.Unmarshal(raw, out)
 	}
 	return nil
+}
+
+// EnrollSecure is Enroll plus TLS (the secure-by-default path): it also generates the node's TLS leaf
+// keypair, asks the console to issue an identity-bound leaf for it at approval, and returns ready-to-use
+// *jip.SecureOptions. Pass them straight to Open(Secure:) — the agent writes ZERO security code. The leaf
+// PRIVATE key never leaves the agent (only the pubkey is sent). Returns (grant, root-pubkey-for-grants,
+// secureOptions, err).
+func EnrollSecure(ctx context.Context, consoleURL, clientName, identityFile string, tier int, onOOB func(string)) (*jip.Grant, []byte, *jip.SecureOptions, error) {
+	// Load identity ONCE → id, pub, and a matching proof-of-possession. (Loading twice diverges when the
+	// identity file is unreadable/unpersistable, breaking the PoP — see jip.EnrollIdentity.)
+	id, pub, pop, err := jip.EnrollIdentity(identityFile)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("identity: %w", err)
+	}
+	leafPub, leafPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	base := strings.TrimRight(consoleURL, "/")
+	hc := &http.Client{Timeout: 15 * time.Second, Transport: InsecureLoopbackTransport()}
+
+	root, err := retry(ctx, "fetch authority root", func() ([]byte, error) { return fetchRoot(ctx, hc, base) })
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	reqBody, _ := json.Marshal(map[string]any{
+		"kind": "agent", "client_name": clientName, "subject": string(id),
+		"public_key":      base64.StdEncoding.EncodeToString(pub),
+		"leaf_public_key": base64.StdEncoding.EncodeToString(leafPub),
+		"pop":             base64.StdEncoding.EncodeToString(pop), "tier": tier,
+	})
+	var sub struct {
+		RequestID string `json:"request_id"`
+		Oob       string `json:"oob"`
+	}
+	if _, err := retry(ctx, "submit enrollment", func() ([]byte, error) {
+		return nil, doJSON(ctx, hc, http.MethodPost, base+"/enroll", reqBody, &sub)
+	}); err != nil {
+		return nil, nil, nil, err
+	}
+	if sub.RequestID == "" {
+		return nil, nil, nil, fmt.Errorf("enrollment: no request id returned")
+	}
+	if onOOB != nil {
+		onOOB(sub.Oob)
+	}
+
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		var st struct {
+			Status          string     `json:"status"`
+			Grant           *jip.Grant `json:"grant"`
+			LeafCertDER     []byte     `json:"leaf_cert_der"`
+			IntermediateDER []byte     `json:"intermediate_der"`
+			RootCertDER     []byte     `json:"root_cert_der"`
+		}
+		if err := doJSON(ctx, hc, http.MethodGet, base+"/enroll/"+sub.RequestID, nil, &st); err == nil {
+			switch st.Status {
+			case "approved":
+				if st.Grant == nil {
+					return nil, nil, nil, fmt.Errorf("approved but no grant returned")
+				}
+				secure, err := buildSecureOptions(leafPriv, st.LeafCertDER, st.IntermediateDER, st.RootCertDER)
+				if err != nil {
+					return nil, nil, nil, err
+				}
+				return st.Grant, root, secure, nil
+			case "denied":
+				return nil, nil, nil, fmt.Errorf("enrollment denied by operator")
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return nil, nil, nil, ctx.Err()
+		case <-tick.C:
+		}
+	}
+}
+
+// buildSecureOptions assembles the agent's TLS material from the console's issued leaf + chain. The pool
+// anchors ONLY on the served root (never the system store) — the trust anchor for verifying every peer.
+func buildSecureOptions(leafKey ed25519.PrivateKey, leafDER, interDER, rootDER []byte) (*jip.SecureOptions, error) {
+	if len(leafDER) == 0 || len(rootDER) == 0 {
+		return nil, fmt.Errorf("enroll: approved without a TLS leaf — is the console CA enabled?")
+	}
+	leaf, err := x509.ParseCertificate(leafDER)
+	if err != nil {
+		return nil, fmt.Errorf("parse leaf: %w", err)
+	}
+	root, err := x509.ParseCertificate(rootDER)
+	if err != nil {
+		return nil, fmt.Errorf("parse root: %w", err)
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(root)
+	var inters []*x509.Certificate
+	if len(interDER) > 0 {
+		if inter, err := x509.ParseCertificate(interDER); err == nil {
+			inters = append(inters, inter)
+		}
+	}
+	return &jip.SecureOptions{Leaf: leaf, LeafKey: leafKey, Authority: pool, Intermediates: inters}, nil
 }

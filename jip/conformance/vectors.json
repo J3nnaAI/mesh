@@ -1,6 +1,6 @@
 {
   "protocol": "JIP/0.1",
-  "protocol_major": 1,
+  "protocol_major": 2,
   "framing": "Every variable-length field is prefixed with a 4-byte big-endian length, then its raw bytes. Integers are 8-byte big-endian. Sets (capabilities, scopes) are sorted before framing. Signatures are ed25519 over the signing bytes (deterministic).",
   "note": "Cross-language conformance fixtures. Regenerate with JIP_UPDATE_VECTORS=1 go test ./... -run TestConformanceVectors. SDKs in any language assert against this file.",
   "vectors": [
@@ -20,11 +20,11 @@
         "id": "11111111-1111-1111-1111-111111111111",
         "mcp_path": "/mcp",
         "protocol": "JIP/0.1",
-        "protocol_major": 1,
+        "protocol_major": 2,
         "public_key_hex": "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664"
       },
-      "signing_bytes_hex": "000000074a49502f302e3100000007656432353531390000002431313131313131312d313131312d313131312d313131312d3131313131313131313131310000002079b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad04966400000014687474703a2f2f31302e302e302e353a38343731000000042f6d637000000002000000046368617400000005746f6f6c7300000001000000000000000067748580",
-      "signature_b64": "m5FA9mpaG3Kca02bqRiIn5AtOvIXUbDIeFS98xm5GdPIsGlr5tID2m1ZZxiN6sMfXGb834tdjQyBxIOxxgX/Aw=="
+      "signing_bytes_hex": "000000074a49502f302e3100000007656432353531390000002431313131313131312d313131312d313131312d313131312d3131313131313131313131310000002079b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad04966400000014687474703a2f2f31302e302e302e353a38343731000000042f6d637000000002000000046368617400000005746f6f6c73000000020000000000000000677485800000000000",
+      "signature_b64": "q5WBevgdU9aKliotrT6UQDDG1g5AKKM2KG4DnCmJavu+B4XvsAm+1s2YS9usEIolSBNnMTL/5FwyU2YTglRiAA=="
     },
     {
       "name": "grant",

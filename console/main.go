@@ -84,6 +84,20 @@ func main() {
 		log.Fatalf("console: authority: %v", err)
 	}
 
+	// Mesh TLS CA (ADR §G4): a two-tier x509 CA over the SAME root key the authority signs grants with —
+	// one trust anchor, a second representation for identity-bound TLS. Persisted (stable across restarts).
+	// Issuance is additive: only agents that present a TLS leaf pubkey (EnrollSecure) receive a leaf, so
+	// legacy enrollment is unchanged until the secure-only flip.
+	ca, err := loadOrInitMeshCA(auth.priv, envOr("CONSOLE_CA", "console-ca.json"), 10*365*24*time.Hour)
+	if err != nil {
+		log.Fatalf("console: mesh CA: %v", err)
+	}
+	// Default-OFF enforcement guard (the Observe→Warn→Closed ladder): under CONSOLE_SECURE_ENFORCE the dev
+	// auto-approve backdoor is a refuse-to-start condition. Off by default → no behavior change yet.
+	if err := guardDevAutoApprove(envBool("CONSOLE_SECURE_ENFORCE", false)); err != nil {
+		log.Fatalf("console: %v", err)
+	}
+
 	// Optional telemetry: the console is NOT a jip Node, so it emits directly through an Observer. When
 	// JIP_TELEMETRY_URL is set, POST each control-plane event (grant issued/renewed) to the collector;
 	// otherwise obs stays nil and every Observe call below is a no-op.
@@ -95,10 +109,11 @@ func main() {
 	mux := http.NewServeMux()
 
 	// Enrollment (the single untrusted ingress) + the authority surface.
-	newEnrollStore().install(mux, auth, obs)
+	newEnrollStore().install(mux, auth, ca, obs)
 	mux.HandleFunc("/authority", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, map[string]any{
 			"root_public_key": base64.StdEncoding.EncodeToString(auth.RootPub()),
+			"root_cert_der":   ca.RootCertDER(), // TLS trust anchor (the x509 counterpart of root_public_key)
 			"protocol_major":  jip.ProtocolMajor,
 			"version":         Version,
 		})

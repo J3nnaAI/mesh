@@ -91,7 +91,6 @@ func main() {
 		Caps:          []string{"dispatch"},
 		Seeds:         seeds("DISPATCH_SEEDS"),
 		Discover:      env("DISPATCH_DISCOVER", "true") == "true",
-		InsecureTLS:   true,
 		IdentityFile:  idFile,
 		AuthorityRoot: root,
 		Grant:         grant,

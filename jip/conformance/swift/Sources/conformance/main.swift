@@ -52,6 +52,11 @@ func presence(_ i: [String: Any]) -> Data {
     u32(&b, UInt32(N(i, "protocol_major")))
     field(&b, U(S(i, "grant_id")))
     u64(&b, N(i, "heartbeat_unix"))
+    // Signed transport posture (ADR §G2): secure flag (1 byte) + endpoints (count-prefixed, ORDER PRESERVED).
+    b.append((i["secure"] as? Bool) == true ? 1 : 0)
+    let eps = (i["endpoints"] as? [String]) ?? []
+    u32(&b, UInt32(eps.count))
+    for e in eps { field(&b, U(e)) }
     return b
 }
 

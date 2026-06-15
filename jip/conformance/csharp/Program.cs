@@ -53,6 +53,13 @@ byte[] Presence(JsonElement i)
     U32(b, (uint)Num(i, "protocol_major"));
     Field(b, U(Str(i, "grant_id")));
     U64(b, Num(i, "heartbeat_unix"));
+    // Signed transport posture (ADR §G2): secure flag (1 byte) + endpoints (count-prefixed, ORDER PRESERVED).
+    b.Add((byte)(i.TryGetProperty("secure", out var sv) && sv.GetBoolean() ? 1 : 0));
+    var eps = i.TryGetProperty("endpoints", out var ev) && ev.ValueKind == JsonValueKind.Array
+        ? ev.EnumerateArray().Select(e => e.GetString()!).ToList()
+        : new List<string>();
+    U32(b, (uint)eps.Count);
+    foreach (var e in eps) Field(b, U(e));
     return b.ToArray();
 }
 

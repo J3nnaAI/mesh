@@ -113,7 +113,6 @@ func main() {
 		Listen:        env("VSVC_LISTEN", "127.0.0.1:18491"),
 		Caps:          []string{"secrets"},
 		Seeds:         envSeeds("VSVC_SEEDS"),
-		InsecureTLS:   true,
 		IdentityFile:  idFile,
 		AuthorityRoot: root,
 		Grant:         grant,

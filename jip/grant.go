@@ -32,7 +32,12 @@ import (
 
 // ProtocolMajor is the wire-protocol major version. Peers refuse to engage across incompatible majors
 // (semver enforcement). Bumped only on a breaking protocol change.
-const ProtocolMajor = 1
+//
+// 2 — secure-by-default transport ("Backporting Fabric security"): the signed presence payload gained the
+// transport posture (secure flag + ordered routable endpoint list), and secure nodes require identity-bound
+// TLS. This is the immediate-sunset mechanism — major-2 nodes refuse major-1 (legacy plaintext) peers at the
+// admit gate, so an upgraded mesh carries no insecure traffic.
+const ProtocolMajor = 2
 
 // Crypto agility — the mesh is signature-based, and ed25519 is CLASSICAL (not post-quantum). Every signed
 // structure (presence, Grant, SignedCRL, CallProof, RenewalRequest) carries a SigAlg tag that is COVERED

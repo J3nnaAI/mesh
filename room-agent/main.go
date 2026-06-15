@@ -53,7 +53,6 @@ func main() {
 		Listen:       envOr("ROOM_AGENT_LISTEN", "0.0.0.0:8482"),
 		Caps:         []string{"rooms"},
 		Discover:     envBool("ROOM_AGENT_DISCOVER", true),
-		InsecureTLS:  true,
 		IdentityFile: envOr("ROOM_AGENT_IDENTITY", "room-agent.id"),
 		Seeds:        envSeeds("ROOM_AGENT_SEEDS"),
 	}

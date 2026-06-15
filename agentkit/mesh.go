@@ -57,8 +57,14 @@ type Options struct {
 	Seeds        []string // bootstrap peer URLs (gossip discovery)
 	Discover     bool     // enable multicast discovery
 	Supervisors  []string // node ids permitted to boot members from this peer's hosted rooms
-	InsecureTLS  bool     // skip TLS verification reaching peers (self-signed dev/loopback certs)
 	IdentityFile string   // persist this peer's ed25519 identity → STABLE node id (so it can be allow-listed)
+	// Secure is the enrollment-issued identity material (leaf cert + key + authority pool). When set, the
+	// peer serves identity-bound TLS and dials every peer pinned to its gossiped UUID through the shared jip
+	// verifier — zero security code at the call sites. Revoked (optional) is the per-handshake grant-CRL view.
+	// There is no insecure-TLS toggle: secure is the only verified-transport path (ADR §G3). A peer with no
+	// Secure material is plaintext (dev) and reaches the console for enrollment over the loopback transport.
+	Secure  *jip.SecureOptions
+	Revoked func(grantID string) bool
 	// Restricted tools: Restrict names the tools (registered via Node().RegisterTool(..., restricted=true))
 	// that require an authorized caller; Allow lists the node ids permitted to call them. A restricted
 	// tools/call is accepted only if the caller presents a valid CallProof AND its node id is in Allow.
@@ -97,7 +103,15 @@ func Open(ctx context.Context, opts Options) (*Mesh, error) {
 	}
 	advertise := opts.Advertise
 	if advertise == "" {
-		advertise = "http://" + ln.Addr().String() // auto: the ACTUAL bound address (ephemeral-friendly)
+		scheme := "http://"
+		if opts.Secure != nil {
+			scheme = "https://" // secure-by-default: a node with enrollment material serves + advertises TLS
+		}
+		advertise = scheme + ln.Addr().String() // auto: the ACTUAL bound address (ephemeral-friendly)
+	} else if opts.Secure != nil && strings.HasPrefix(advertise, "http://") {
+		// A secure node serves TLS — it must advertise https even if an explicit http:// advertise was set,
+		// or peers would dial plaintext and the handshake would fail.
+		advertise = "https://" + strings.TrimPrefix(advertise, "http://")
 	}
 	observer := opts.Observer
 	if observer == nil {
@@ -107,10 +121,10 @@ func Open(ctx context.Context, opts Options) (*Mesh, error) {
 	}
 	node, err := jip.New(jip.Options{
 		Advertise: advertise, MCPPath: mcpPath, Caps: opts.Caps, Seeds: opts.Seeds,
-		Discover: opts.Discover, Supervisors: opts.Supervisors, InsecureTLS: opts.InsecureTLS,
+		Discover: opts.Discover, Supervisors: opts.Supervisors,
 		IdentityFile: opts.IdentityFile, AuthorityRoot: opts.AuthorityRoot, Grant: opts.Grant,
 		Restrict: opts.Restrict, Allow: opts.Allow,
-		Logger: logger, Observer: observer,
+		Logger: logger, Observer: observer, Secure: opts.Secure,
 	})
 	if err != nil {
 		_ = ln.Close()
@@ -119,15 +133,35 @@ func Open(ctx context.Context, opts Options) (*Mesh, error) {
 	mux := http.NewServeMux()
 	node.RegisterHandlers(mux)
 	srv := &http.Server{Handler: mux}
-	go func() {
-		if e := srv.Serve(ln); e != nil && e != http.ErrServerClosed {
-			logger.Printf("agentkit: mesh listener: %v", e)
+	// Secure-by-default serve: with enrollment material the listener serves identity-bound TLS; otherwise
+	// plaintext (legacy/dev). One branch, no security code leaks to the agent author.
+	if opts.Secure != nil {
+		// Present leaf + issuing intermediate(s) so a peer can chain to the authority root (a leaf alone
+		// fails verification under the two-tier CA — "certificate signed by unknown authority").
+		chain := make([][]byte, 0, len(opts.Secure.Intermediates))
+		for _, c := range opts.Secure.Intermediates {
+			if c != nil {
+				chain = append(chain, c.Raw)
+			}
 		}
-	}()
+		srv.TLSConfig = jip.SecureServerTLSConfig(opts.Secure.Leaf, opts.Secure.LeafKey, chain...)
+		go func() {
+			if e := srv.ServeTLS(ln, "", ""); e != nil && e != http.ErrServerClosed {
+				logger.Printf("agentkit: secure mesh listener: %v", e)
+			}
+		}()
+	} else {
+		go func() {
+			if e := srv.Serve(ln); e != nil && e != http.ErrServerClosed {
+				logger.Printf("agentkit: mesh listener: %v", e)
+			}
+		}()
+	}
 	go func() { _ = node.Run(ctx) }()
 	hc := &http.Client{Timeout: 15 * time.Second}
-	if opts.InsecureTLS {
-		hc.Transport = InsecureLoopbackTransport()
+	if opts.Secure != nil {
+		// Pin every dial to the target's gossiped UUID via the shared jip verifier — fail closed on unknowns.
+		hc.Transport = secureMeshClientTransport(node, opts.Secure.Authority, opts.Revoked)
 	}
 	return &Mesh{
 		node: node, srv: srv, selfMCP: advertise + mcpPath,
@@ -213,6 +247,19 @@ func (m *Mesh) CallPeerRaw(ctx context.Context, mcpURL, tool string, args map[st
 // attached as `caller`, so a restricted peer tool can verify + authorize this node.
 func (m *Mesh) callParams(tool string, args map[string]any) map[string]any {
 	return map[string]any{"name": tool, "arguments": args, "caller": m.node.SignCall(tool, args)}
+}
+
+// SignHTTP signs an outbound HTTP mutation (method, path, body) with this agent's mesh identity, for
+// zero-trust REST boundaries (e.g. a persona calling enginelab). Attach it with jip.AttachProofHeader.
+func (m *Mesh) SignHTTP(method, path string, body []byte) jip.CallProof {
+	return m.node.SignHTTP(method, path, body, time.Now())
+}
+
+// SignRequest attaches a CallProof over (method, URL path, body) to the request, authenticating it to a
+// zero-trust REST callee with this agent's mesh identity. The callee verifies against the node's pinned
+// pubkey; until it enforces, the header is simply ignored. Guard on m != nil at the call site.
+func (m *Mesh) SignRequest(r *http.Request, body []byte) error {
+	return jip.AttachProofHeader(r.Header, m.node.SignHTTP(r.Method, r.URL.Path, body, time.Now()))
 }
 
 // InsecureLoopbackTransport skips TLS verification for LOOPBACK peers only (self-signed dev/loopback

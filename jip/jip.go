@@ -127,6 +127,12 @@ type PresencePayload struct {
 	// Alg is the presence signature's algorithm (crypto agility); empty == ed25519. Covered by the
 	// signature so it can't be downgraded. Lets a post-quantum scheme be added without a breaking change.
 	Alg string `json:"alg,omitempty"`
+	// Secure marks that this node serves identity-bound TLS and REQUIRES secure transport. It lives INSIDE
+	// the signed payload (see canonicalBytes) so an on-path attacker cannot strip or flip it — the central
+	// downgrade-resistance signal. Endpoints carries ALL of the node's routable URLs (https when Secure),
+	// ordered (callers try them in order); the legacy single Endpoint stays as the primary (== Endpoints[0]).
+	Secure    bool     `json:"secure,omitempty"`
+	Endpoints []string `json:"endpoints,omitempty"`
 }
 
 // PresenceRecord is a payload plus the owning node's signature over its
@@ -188,6 +194,21 @@ func (p PresencePayload) canonicalBytes() ([]byte, error) {
 	var hb [8]byte
 	binary.BigEndian.PutUint64(hb[:], uint64(p.HeartbeatUnix))
 	b.Write(hb[:])
+	// Transport posture — signed so it cannot be downgraded by an on-path attacker. A single secure byte
+	// (0/1), then the ordered routable endpoint list: a uint32 count, each entry length-prefixed. Order is
+	// preserved (callers try endpoints in order), so it is NOT sorted. Appended after the legacy framing so
+	// any language reproduces it with two extra lines: secure‖len(endpoints)‖endpoint*.
+	var sec byte
+	if p.Secure {
+		sec = 1
+	}
+	b.WriteByte(sec)
+	var ne [4]byte
+	binary.BigEndian.PutUint32(ne[:], uint32(len(p.Endpoints)))
+	b.Write(ne[:])
+	for _, ep := range p.Endpoints {
+		field([]byte(ep))
+	}
 	return b.Bytes(), nil
 }
 
@@ -234,13 +255,15 @@ func (r PresenceRecord) Verify() error {
 // Self is the local node's identity plus its private signing material.
 // Never serialised; only PresenceRecords derived from it leave the process.
 type Self struct {
-	ID       UUID
-	Priv     ed25519.PrivateKey
-	Pub      ed25519.PublicKey
-	Endpoint string
-	MCPPath  string
-	Caps     []Capability
-	grantMu  sync.RWMutex
+	ID        UUID
+	Priv      ed25519.PrivateKey
+	Pub       ed25519.PublicKey
+	Endpoint  string
+	MCPPath   string
+	Caps      []Capability
+	Secure    bool     // this node serves identity-bound TLS and requires secure transport
+	Endpoints []string // all routable URLs (ordered); Endpoint == Endpoints[0]
+	grantMu   sync.RWMutex
 	Grant    *Grant // this node's authority-signed authorization (nil until enrolled); guarded by grantMu
 }
 
@@ -316,6 +339,52 @@ func EnsureIdentity(path string) (UUID, ed25519.PublicKey, error) {
 	return self.ID, self.Pub, nil
 }
 
+// enrollPoPChallenge is the canonical bytes signed for enrollment proof-of-possession. Issuer (console) and
+// prover (agent) — and every language SDK — MUST agree byte-for-byte. Binds the node id + its public key;
+// deterministic, so a replayed proof is harmless (it only ever re-binds a key the holder already controls).
+func enrollPoPChallenge(id UUID, pub ed25519.PublicKey) []byte {
+	h := sha256.New()
+	h.Write([]byte("j3nna-enroll-pop\x00"))
+	h.Write([]byte(id))
+	h.Write([]byte{0})
+	h.Write(pub)
+	return h.Sum(nil)
+}
+
+// EnrollProofOfPossession signs proof that the holder of identityFile controls its node key (binding id +
+// pubkey), so a caller can never enroll a key it does not possess. The console verifies it with
+// VerifyEnrollProof. The agent passes the bytes as the enrollment `pop` field.
+func EnrollProofOfPossession(identityFile string) ([]byte, error) {
+	self, err := newSelf("", "", identityFile, nil)
+	if err != nil {
+		return nil, err
+	}
+	return ed25519.Sign(self.Priv, enrollPoPChallenge(self.ID, self.Pub)), nil
+}
+
+// EnrollIdentity loads the node identity ONCE and returns its id, pubkey, and a proof-of-possession signed by
+// the SAME key — so the (subject, pubkey) an agent enrolls and the PoP it presents are ALWAYS consistent.
+// (Loading via EnsureIdentity + EnrollProofOfPossession separately re-runs newSelf twice, which diverges when
+// the identity file is unreadable/unpersistable — each call mints a fresh ephemeral key — so the PoP no
+// longer matches the subject/pubkey and the console rejects the enroll. Use this single call instead.)
+func EnrollIdentity(identityFile string) (UUID, ed25519.PublicKey, []byte, error) {
+	self, err := newSelf("", "", identityFile, nil)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	pop := ed25519.Sign(self.Priv, enrollPoPChallenge(self.ID, self.Pub))
+	return self.ID, self.Pub, pop, nil
+}
+
+// VerifyEnrollProof checks an enrollment proof-of-possession for (subject, pubkey). The console calls this at
+// the untrusted ingress before binding the key to an identity/cert.
+func VerifyEnrollProof(subject string, pubkey, sig []byte) bool {
+	if len(pubkey) != ed25519.PublicKeySize || len(sig) != ed25519.SignatureSize {
+		return false
+	}
+	return ed25519.Verify(ed25519.PublicKey(pubkey), enrollPoPChallenge(UUID(subject), ed25519.PublicKey(pubkey)), sig)
+}
+
 // signedPresence returns a freshly signed record stamped with now. Called
 // each gossip tick so remote peers don't expire us.
 func (s *Self) signedPresence(now time.Time) (PresenceRecord, error) {
@@ -330,6 +399,8 @@ func (s *Self) signedPresence(now time.Time) (PresenceRecord, error) {
 		ProtocolMajor: ProtocolMajor,
 		Grant:         s.currentGrant(),
 		Alg:           SigAlgEd25519,
+		Secure:        s.Secure,
+		Endpoints:     append([]string(nil), s.Endpoints...),
 	})
 }
 
@@ -587,8 +658,10 @@ type gossipConfig struct {
 	TTL         time.Duration // default 30s; should be several * Interval
 	DialTimeout time.Duration // default 2s
 	Seeds       []string      // bootstrap peer URLs
-	InsecureTLS bool          // skip TLS verification on gossip POSTs
-	Logger      *log.Logger
+	// Secure, when set, makes gossip dial peers over identity-bound TLS pinned per-UUID via the shared
+	// verifier (resolved from the signed registry). When unset, gossip is plaintext http (non-secure node).
+	Secure *secureMaterial
+	Logger *log.Logger
 }
 
 func (c *gossipConfig) defaults() {
@@ -615,9 +688,28 @@ type gossipEngine struct {
 
 func newGossip(self *Self, reg *Registry, cfg gossipConfig) *gossipEngine {
 	cfg.defaults()
+	// Parse identity-pinned seeds ("url#uuid"): strip the annotation for dialing, and (when secure) keep the
+	// url→uuid pins so the cold bootstrap dial to a not-yet-discovered seed is still identity-verified.
+	pins := map[string]UUID{}
+	if len(cfg.Seeds) > 0 {
+		clean := make([]string, 0, len(cfg.Seeds))
+		for _, s := range cfg.Seeds {
+			u, id, pinned := splitSeedPin(s)
+			clean = append(clean, u)
+			if pinned {
+				pins[hostPortOf(u)] = id
+			}
+		}
+		cfg.Seeds = clean
+	}
+	client := jipHTTPClient(cfg.DialTimeout)
+	if cfg.Secure != nil {
+		// Secure node: dial every peer pinned to its gossiped UUID via the shared verifier (fail closed).
+		client = secureRegistryClient(reg, cfg.Secure.authority, nil, cfg.DialTimeout, pins)
+	}
 	return &gossipEngine{
 		self: self, reg: reg, cfg: cfg,
-		http: jipHTTPClient(cfg.DialTimeout, cfg.InsecureTLS),
+		http: client,
 	}
 }
 
@@ -1709,13 +1801,22 @@ const callProofMaxSkew = 30 * time.Second
 // console resolving an agent principal) call this, then resolve `pub` from their own trust root (a pinned
 // presence record, or a verified authority grant's PublicKey) and authorize the caller's SCOPES separately.
 func VerifyCallProof(p CallProof, pub ed25519.PublicKey, tool string, args map[string]any, now time.Time) error {
+	return VerifyCallProofHash(p, pub, tool, hashArgs(args), now)
+}
+
+// VerifyCallProofHash is VerifyCallProof for callers that already hold the canonical argument digest rather
+// than a map[string]any — e.g. an HTTP boundary that hashes the raw request BODY (sha256) instead of a JSON
+// args map. Identical checks and identical fail-closed contract; the two entry points are the single
+// verification primitive shared by the MCP-arg path and the HTTP-body path (PRD-002), so there is one place
+// that decides a proof is good. (CallProofArgsHash builds the map-side digest with the SAME canonicalization.)
+func VerifyCallProofHash(p CallProof, pub ed25519.PublicKey, tool string, argsHash []byte, now time.Time) error {
 	if sigAlg(p.Alg) != SigAlgEd25519 {
 		return errors.New("unsupported caller signature algorithm")
 	}
 	if p.Tool != tool {
 		return errors.New("proof is for a different tool")
 	}
-	if !bytes.Equal(p.ArgsHash, hashArgs(args)) {
+	if !bytes.Equal(p.ArgsHash, argsHash) {
 		return errors.New("proof does not match the call arguments")
 	}
 	skew := now.Sub(time.UnixMilli(p.UnixMilli))
@@ -2014,7 +2115,7 @@ type RoomHost struct {
 	observer Observer
 }
 
-func newRoomHost(self *Self, logger *log.Logger, hub *sessionHub, supervisors []UUID, insecureTLS bool, observer Observer) *RoomHost {
+func newRoomHost(self *Self, reg *Registry, logger *log.Logger, hub *sessionHub, supervisors []UUID, sec *secureMaterial, observer Observer) *RoomHost {
 	if logger == nil {
 		logger = log.Default()
 	}
@@ -2024,10 +2125,15 @@ func newRoomHost(self *Self, logger *log.Logger, hub *sessionHub, supervisors []
 			sup[s] = true
 		}
 	}
+	client := jipHTTPClient(3 * time.Second)
+	if sec != nil {
+		// Secure node: room calls to peer-hosted rooms dial over identity-bound TLS, UUID-pinned (fail closed).
+		client = secureRegistryClient(reg, sec.authority, nil, 3*time.Second, nil)
+	}
 	return &RoomHost{
 		rooms:       map[string]*Room{},
 		self:        self,
-		http:        jipHTTPClient(3*time.Second, insecureTLS),
+		http:        client,
 		log:         logger,
 		ts:          time.Now,
 		hub:         hub,
@@ -2956,7 +3062,6 @@ type Options struct {
 	Restrict       []string      // capability names requiring an authorized caller
 	Allow          []string      // caller node ids allowed to call restricted tools
 	Supervisors    []string      // node ids permitted to boot members from any hosted room
-	InsecureTLS    bool          // skip TLS verification on outbound gossip/room calls (self-signed dev/loopback certs)
 	IdentityFile   string        // path to persist this node's ed25519 identity (id+key) → STABLE id across restarts (required to allow-list a specific peer)
 	// AUTHORIZED DISCOVERY (opt-in): when AuthorityRoot is set, this node REFUSES to admit any peer that
 	// does not present a valid authority-signed grant (verified offline) bound to its id+pubkey, not in
@@ -2968,18 +3073,17 @@ type Options struct {
 	// Observer, when set, receives a telemetry Event at every operation boundary (presence admission, tool
 	// calls, room activity). Opt-in and zero-cost when nil — the core does nothing extra without one.
 	Observer Observer
+	// Secure carries this node's identity-bound TLS material (issued by the console at enrollment). When set,
+	// New produces a SECURE node — it serves identity-bound TLS, advertises https + all routable IPs, and
+	// refuses plaintext. An agent author NEVER constructs this; enrollment supplies it. (ADR §G3/§0.6.)
+	Secure *SecureOptions
 }
 
-// jipHTTPClient builds an http.Client, optionally skipping TLS verification — used for the local
-// platform where peers serve HTTPS with a shared self-signed (tailnet/loopback) cert. Off by default.
-func jipHTTPClient(timeout time.Duration, insecure bool) *http.Client {
-	if !insecure {
-		return &http.Client{Timeout: timeout}
-	}
-	// InsecureTLS skips verification ONLY for loopback peers (self-signed dev/loopback certs); any
-	// off-host peer is verified normally — so this can never silently become a cross-host MITM hole.
-	tr := &http.Transport{DialTLSContext: loopbackAwareTLSDial}
-	return &http.Client{Timeout: timeout, Transport: tr}
+// jipHTTPClient builds the http.Client for a NON-SECURE node's gossip/room calls — plaintext http (a secure
+// node uses the identity-pinned secureRegistryClient instead). There is no insecure-TLS toggle: secure is the
+// only verified-transport path (ADR §G3 — no public field disables verification).
+func jipHTTPClient(timeout time.Duration) *http.Client {
+	return &http.Client{Timeout: timeout}
 }
 
 // loopbackAwareTLSDial dials TLS skipping verification for loopback addresses and verifying
@@ -3008,6 +3112,7 @@ type Node struct {
 	discOn  bool
 	revoked *revocationSet // CRL applied during authorized discovery (nil when authz is off)
 	log     *log.Logger
+	sec     *secureMaterial // identity-bound TLS material; non-nil == this node is secure (ADR §G3)
 }
 
 // revocationSet is the node's view of revoked grant ids (the CRL), updated from the console's signed
@@ -3112,11 +3217,16 @@ func New(opts Options) (*Node, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Secure posture (ADR §G2/G3): a node holding enrollment-issued identity material advertises secure=true
+	// from its first presence, so peers latch it secure and refuse to ever dial it plaintext. The concrete
+	// https endpoint set is filled in when it binds (ListenAndServeTLS / agentkit secure Open).
+	self.Secure = opts.Secure != nil
+	sec := secureFromOptions(opts.Secure)
 	reg := newRegistry(opts.Observer)
 	if rec, err := self.signedPresence(time.Now()); err == nil {
 		_ = reg.upsert(rec)
 	}
-	eng := newGossip(self, reg, gossipConfig{Interval: opts.Interval, TTL: opts.TTL, Seeds: opts.Seeds, InsecureTLS: opts.InsecureTLS, Logger: logger})
+	eng := newGossip(self, reg, gossipConfig{Interval: opts.Interval, TTL: opts.TTL, Seeds: opts.Seeds, Secure: sec, Logger: logger})
 	acl := newACL(opts.Restrict, opts.Allow)
 	hub := newSessionHub()
 	mcp := newMCPServer(self, reg, acl, hub, opts.Observer)
@@ -3126,7 +3236,7 @@ func New(opts Options) (*Node, error) {
 			sup = append(sup, UUID(s))
 		}
 	}
-	rooms := newRoomHost(self, logger, hub, sup, opts.InsecureTLS, opts.Observer)
+	rooms := newRoomHost(self, reg, logger, hub, sup, sec, opts.Observer)
 	rooms.registerRoomTools(mcp)
 	group := opts.MulticastGroup
 	if group == "" {
@@ -3168,6 +3278,7 @@ func New(opts Options) (*Node, error) {
 		self: self, reg: reg, gossip: eng, mcp: mcp, rooms: rooms,
 		discCfg: discoveryConfig{Group: group, Interval: opts.BeaconEvery},
 		discOn:  opts.Discover, revoked: revoked, log: logger,
+		sec:     sec,
 	}, nil
 }
 

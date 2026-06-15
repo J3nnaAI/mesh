@@ -67,7 +67,6 @@ func main() {
 		Caps:          []string{"quote"},
 		Seeds:         seeds("QUOTE_SEEDS"),
 		Discover:      env("QUOTE_DISCOVER", "true") == "true",
-		InsecureTLS:   true,
 		IdentityFile:  idFile,
 		AuthorityRoot: root,
 		Grant:         grant,

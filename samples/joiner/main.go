@@ -63,7 +63,7 @@ func main() {
 	m, err := agentkit.Open(ctx, agentkit.Options{
 		Advertise: envOr("SAMPLE_ADVERTISE", "http://127.0.0.1:8486"),
 		Listen:    envOr("SAMPLE_LISTEN", "0.0.0.0:8486"),
-		Caps: []string{"sample"}, Discover: envBool("SAMPLE_DISCOVER", true), InsecureTLS: true,
+		Caps: []string{"sample"}, Discover: envBool("SAMPLE_DISCOVER", true),
 		IdentityFile: idFile, AuthorityRoot: root, Grant: grant,
 		Seeds:     envSeeds("SAMPLE_SEEDS"),
 	})

@@ -105,7 +105,6 @@ func main() {
 		Listen:        env("KSVC_LISTEN", "127.0.0.1:18490"),
 		Caps:          []string{"memory"},
 		Seeds:         envSeeds("KSVC_SEEDS"),
-		InsecureTLS:   true,
 		IdentityFile:  idFile,
 		AuthorityRoot: root,
 		Grant:         grant,

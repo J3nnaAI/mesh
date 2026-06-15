@@ -72,7 +72,6 @@ func main() {
 		Listen:       envOr("ROOMVIEW_LISTEN", "0.0.0.0:8485"),
 		Caps:         []string{"human"},
 		Discover:     envBool("ROOMVIEW_DISCOVER", true),
-		InsecureTLS:  true,
 		IdentityFile: envOr("ROOMVIEW_IDENTITY", "room-view.id"),
 		Seeds:        envSeeds("ROOMVIEW_SEEDS"),
 	}

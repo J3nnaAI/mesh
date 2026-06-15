@@ -183,7 +183,7 @@ func main() {
 	opts := agentkit.Options{
 		Advertise: envOr("SIGNAL_ADVERTISE", "http://127.0.0.1:8483"),
 		Listen:    envOr("SIGNAL_LISTEN", "0.0.0.0:8483"),
-		Caps: []string{"signals"}, Discover: envBool("SIGNAL_DISCOVER", true), InsecureTLS: true,
+		Caps: []string{"signals"}, Discover: envBool("SIGNAL_DISCOVER", true),
 		IdentityFile: envOr("SIGNAL_IDENTITY", "signal-bridge.id"),
 		Seeds:     envSeeds("SIGNAL_SEEDS"),
 	}

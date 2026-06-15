@@ -49,6 +49,11 @@ function presenceSigningBytes(inp) {
   u32(p, inp.protocol_major);
   field(p, inp.grant_id);
   u64(p, inp.heartbeat_unix);
+  // Signed transport posture (ADR §G2): secure flag (1 byte) + endpoints (count-prefixed, ORDER PRESERVED).
+  p.push(Buffer.from([inp.secure ? 1 : 0]));
+  const eps = inp.endpoints || [];
+  u32(p, eps.length);
+  for (const e of eps) field(p, e);
   return Buffer.concat(p);
 }
 
