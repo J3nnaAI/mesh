@@ -32,11 +32,25 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/J3nnaAI/mesh/jip"
 )
+
+// defaultCredsFile derives where an agent's credential bundle lives from the identity file it already
+// provides — beside it, same basename, ".creds" extension (e.g. node.json → node.creds). This is what makes
+// restart-safety automatic: EnrollSecure persists here without the author choosing a path or even knowing
+// the bundle exists. An empty identity file (ephemeral, in-memory key) yields "" → no persistence (there is
+// no stable identity to resume anyway).
+func defaultCredsFile(identityFile string) string {
+	id := strings.TrimSpace(identityFile)
+	if id == "" {
+		return ""
+	}
+	return strings.TrimSuffix(id, filepath.Ext(id)) + ".creds"
+}
 
 // credBundle is an agent's persisted last-known-trust credential: the authority-signed grant plus the TLS
 // leaf material the console issued at enrollment, cached so a restart resumes instead of re-approving. It
@@ -80,24 +94,24 @@ func loadBundle(path string) (*secureMaterials, error) {
 	}, nil
 }
 
-// LoadOrReEnrollSecure is EnrollSecure with last-known-trust persistence, so a secure agent survives restarts
-// WITHOUT a fresh operator approval (i.e. it can run under systemd). credFile caches the issued credential
-// bundle (0600). The contract:
+// enrollWithLastKnownTrust is the implementation behind EnrollSecure — secure enrollment with automatic
+// last-known-trust persistence, so a secure agent survives restarts WITHOUT a fresh operator approval (it
+// can run under systemd). It is NOT exported: an agent author calls EnrollSecure and gets this for free,
+// with credFile derived from the identity file. The contract:
 //
 //   - No usable bundle (first run / unreadable / tampered / foreign authority) → run the operator-approved
-//     EnrollSecure, cache the bundle, return.
+//     enrollment, cache the bundle, return.
 //   - Bundle present, its grant verifies against the cached root, and the TLS leaf is still valid →
 //     re-establish approval-free via POST /renew (last-known-trust re-enrollment — works even past the
 //     grant's short TTL), refresh the cache, return the fresh grant.
-//   - Console DECLINES the re-enroll (revoked / forbidden) → fall back to EnrollSecure: the operator
+//   - Console DECLINES the re-enroll (revoked / forbidden) → fall back to operator enrollment: the operator
 //     deprovisioned this id, so re-admission must go back through approval. (Revocation dominates.)
 //   - Console UNREACHABLE → resume on the cached grant; KeepFresh recovers it when the console returns
 //     (fail-closed at the peer level — the agent comes up but isn't admitted until it can renew).
-//   - TLS leaf EXPIRED (down longer than its 30-day life) → EnrollSecure (a new leaf must be issued).
+//   - TLS leaf EXPIRED (down longer than its 30-day life) → operator enrollment (a new leaf must be issued).
 //
-// credFile == "" disables persistence (behaves exactly like EnrollSecure). Pass the returned tuple straight
-// to Open, the SAME way EnrollSecure's is used; run KeepFresh alongside as before.
-func LoadOrReEnrollSecure(ctx context.Context, consoleURL, clientName, identityFile, credFile string, tier int, onOOB func(string)) (*jip.Grant, []byte, *jip.SecureOptions, error) {
+// credFile == "" disables persistence (a pure operator-approved enrollment, e.g. an ephemeral identity).
+func enrollWithLastKnownTrust(ctx context.Context, consoleURL, clientName, identityFile, credFile string, tier int, onOOB func(string)) (*jip.Grant, []byte, *jip.SecureOptions, error) {
 	fresh := func() (*jip.Grant, []byte, *jip.SecureOptions, error) {
 		m, err := enrollSecureRaw(ctx, consoleURL, clientName, identityFile, tier, onOOB)
 		if err != nil {

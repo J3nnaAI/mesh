@@ -160,21 +160,24 @@ func doJSON(ctx context.Context, hc *http.Client, method, url string, body []byt
 	return nil
 }
 
-// EnrollSecure is Enroll plus TLS (the secure-by-default path): it also generates the node's TLS leaf
-// keypair, asks the console to issue an identity-bound leaf for it at approval, and returns ready-to-use
+// EnrollSecure is THE secure enrollment entrypoint (the secure-by-default path): it generates the node's TLS
+// leaf keypair, asks the console to issue an identity-bound leaf at approval, and returns ready-to-use
 // *jip.SecureOptions. Pass them straight to Open(Secure:) — the agent writes ZERO security code. The leaf
 // PRIVATE key never leaves the agent (only the pubkey is sent). Returns (grant, root-pubkey-for-grants,
 // secureOptions, err).
+//
+// It is also RESTART-SAFE by default, transparently: the first run blocks on operator approval, and every
+// restart after that re-establishes approval-free (last-known-trust — see enrollWithLastKnownTrust). The
+// author does nothing to get this; there is no second function to remember and no flag to set. Run KeepFresh
+// alongside Open as usual.
 func EnrollSecure(ctx context.Context, consoleURL, clientName, identityFile string, tier int, onOOB func(string)) (*jip.Grant, []byte, *jip.SecureOptions, error) {
-	m, err := enrollSecureRaw(ctx, consoleURL, clientName, identityFile, tier, onOOB)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	secure, err := buildSecureOptions(m.leafPriv, m.leafCertDER, m.interDER, m.rootCertDER)
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	return m.grant, m.root, secure, nil
+	// Restart-safety is the DEFAULT, by design — the author calls this one entrypoint and never thinks about
+	// it. The credential bundle is cached beside the identity file the author already provides (see
+	// defaultCredsFile); the FIRST run blocks on the operator approving the OOB, and every restart after that
+	// re-establishes approval-free via last-known-trust re-enrollment (no human in the loop, no pile-up of
+	// enrollment entries). A revoked identity is correctly forced back to approval. This is what "secure ⟺
+	// frictionless" means: zero security code AND zero restart ceremony at the call site.
+	return enrollWithLastKnownTrust(ctx, consoleURL, clientName, identityFile, defaultCredsFile(identityFile), tier, onOOB)
 }
 
 // secureMaterials is everything the OOB enrollment yields, in PERSISTABLE form (raw key + DERs, not the
