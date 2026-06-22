@@ -20,7 +20,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       # Install the pinned Go so the toolchain never re-execs mid-trace. cache: false so the build actually
       # compiles (a restored build cache makes `go build` a no-op → CodeQL sees no source).
