@@ -1,0 +1,17 @@
+# Compiled binaries. Each main package builds to a binary named for its
+# directory, so `go build ./...` inside one leaves an artifact behind.
+/console/console
+/monitor/monitor
+/room-agent/room-agent
+/room-view/room-view
+/signal-bridge/signal-bridge
+/samples/joiner/joiner
+/examples/order-fulfillment/kernel-service/kernel-service
+/examples/order-fulfillment/vault-service/vault-service
+/examples/showcase/carrier/carrier
+/examples/showcase/desk/desk
+/examples/showcase/dispatch-svc/dispatch-svc
+/examples/showcase/inventory-svc/inventory-svc
+/examples/showcase/operator/operator
+/examples/showcase/quote-svc/quote-svc
+/examples/showcase/registrar/registrar
