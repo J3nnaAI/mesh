@@ -1,0 +1,60 @@
+name: "Publishable"
+
+# Every module here lives in a subdirectory, so Go publishes it only through a
+# path-prefixed tag. Every check run from inside this repository passes whether
+# or not that is true, because go.work and replace directives resolve
+# everything locally. This workflow is the check that does not.
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["*"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  consistency:
+    name: go.mod consistency
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.work
+      # No network needed: every published module must name one version of its
+      # siblings and must not carry a sibling replace.
+      - run: ./scripts/check-publishable.sh consistency
+
+  build:
+    name: build, vet and test every module
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.work
+      - name: build, vet, test
+        run: |
+          set -euo pipefail
+          for m in jip vault kernel agentkit console signal-bridge monitor room-agent room-view; do
+            echo "::group::$m"
+            (cd "$m" && go build ./... && go vet ./... && go test ./...)
+            echo "::endgroup::"
+          done
+
+  resolve:
+    name: modules resolve from a clean cache
+    # Only after a version tag is pushed. This is the check that would have
+    # caught v0.2.0 and v0.2.1 being unpublishable.
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.work
+      - name: resolve every module at this tag
+        run: ./scripts/check-publishable.sh resolve "${GITHUB_REF_NAME}"
