@@ -58,3 +58,8 @@ jobs:
           go-version-file: go.work
       - name: resolve every module at this tag
         run: ./scripts/check-publishable.sh resolve "${GITHUB_REF_NAME}"
+        env:
+          # The proxy ingests a new tag asynchronously and per module, so a
+          # single immediate check reports a correct release as broken.
+          RESOLVE_ATTEMPTS: "12"
+          RESOLVE_DELAY: "30"

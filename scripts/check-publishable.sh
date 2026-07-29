@@ -94,24 +94,41 @@ check_resolve() {
     fi
     echo "check-publishable: resolving ${#mods[@]} module(s) at $WANT from a clean cache"
 
-    local probe; probe="$(mktemp -d)"
+    # Not local: the EXIT trap runs outside this function, so a local would be
+    # unset by the time cleanup fires.
+    probe="$(mktemp -d)"
     # Go writes its module cache read-only; make it removable again.
-    trap 'chmod -R u+w "$probe" 2>/dev/null; rm -rf "$probe"' EXIT
+    trap 'chmod -R u+w "${probe:-}" 2>/dev/null; rm -rf "${probe:-}"' EXIT
 
     export GOMODCACHE="$probe/cache" GOFLAGS=-mod=mod
     (cd "$probe" && go mod init publishprobe >/dev/null 2>&1)
+
+    # proxy.golang.org and sum.golang.org ingest a new tag asynchronously, and
+    # they do it per module: one module can be fully indexed while its sibling
+    # is still a 404. Checking once, immediately after a tag is pushed, reports
+    # a correct release as broken. Measured on the v0.2.2 push: kernel was
+    # serving within seconds while jip had not been listed at all.
+    #
+    # So retry. Failing here must mean the release is wrong, not that Google
+    # was slow, or the check trains everyone to ignore it.
+    local attempts="${RESOLVE_ATTEMPTS:-10}"
+    local delay="${RESOLVE_DELAY:-30}"
 
     for m in "${mods[@]}"; do
         # Examples and samples are illustrations, not published modules.
         case "$m" in examples/*|samples/*) continue ;; esac
         local path="github.com/J3nnaAI/mesh/$m"
-        local out
-        if ! out=$( (cd "$probe" && go list -m "$path@$WANT" 2>&1) ); then
-            bad "$path@$WANT" "$(echo "$out" | tail -1)"
-        elif ! out=$( (cd "$probe" && go get "$path@$WANT" 2>&1) ); then
-            bad "$path@$WANT" "resolves but will not build: $(echo "$out" | tail -1)"
+        local out ok=0 i
+
+        for ((i = 1; i <= attempts; i++)); do
+            if out=$( (cd "$probe" && go get "$path@$WANT" 2>&1) ); then ok=1; break; fi
+            [ "$i" -lt "$attempts" ] && sleep "$delay"
+        done
+
+        if [ "$ok" -eq 1 ]; then
+            note "$path@$WANT" "ok$([ "$i" -gt 1 ] && echo " (after $i attempts)")"
         else
-            note "$path@$WANT" "ok"
+            bad "$path@$WANT" "still unresolvable after $attempts attempts: $(echo "$out" | tail -1)"
         fi
     done
 }
