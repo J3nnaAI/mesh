@@ -25,7 +25,7 @@ jobs:
       # Install the pinned Go so the toolchain never re-execs mid-trace. cache: false so the build actually
       # compiles (a restored build cache makes `go build` a no-op → CodeQL sees no source).
       - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@v7
         with:
           go-version-file: jip/go.mod
           cache: false
